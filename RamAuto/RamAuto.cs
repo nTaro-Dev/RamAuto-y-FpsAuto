@@ -20,7 +20,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("RamAuto")]
 [assembly: AssemblyDescription("Limpia la RAM de las apps en segundo plano")]
-[assembly: AssemblyVersion("3.0.0.0")]
+[assembly: AssemblyVersion("3.1.0.0")]
 
 static class RamAuto
 {
@@ -30,15 +30,16 @@ static class RamAuto
     const long MinWorkingSet = 50L << 20;       // smaller processes are not worth the page faults
     static readonly TimeSpan RecentlyUsed = TimeSpan.FromMinutes(10), Rest = TimeSpan.FromMinutes(30);
     // Never touched: Roblox (anti-cheat), and work that keeps running in the background.
-    static readonly string[] Skip = { "roblox", "blender", "python", "comfyui", "medalencoder", "obs64", "ramauto",
-        // Only reachable in admin mode: core Windows, sound, antivirus and anti-cheat.
-        "system", "registry", "memory compression", "secure system", "smss", "csrss", "wininit", "winlogon", "services", "lsass", "dwm", "audiodg", "msmpeng",
+    static readonly string[] Skip = { "roblox", "blender", "python", "comfyui", "medalencoder", "obs64", "ramauto", "fpsauto" };   // FpsAuto works behind the game, so it never looks "in use"
+    // Only reachable in admin mode: core Windows, sound, antivirus and anti-cheat.
+    static readonly string[] Core = { "system", "registry", "memory compression", "secure system", "smss", "csrss", "wininit", "winlogon", "services", "lsass", "dwm", "audiodg", "msmpeng",
         "vgc", "easyanticheat", "beservice", "faceit" };
     static readonly bool IsAdmin = new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator);
     static bool dropAdmin;                      // restart without admin rights after closing
     const int Samples = 120;                    // two minutes of graph
     static readonly Queue<int> loads = new Queue<int>();
-    static int deepBusy;
+    static int deepBusy, wait = 3;              // wait: minutes until the next automatic cleaning
+    const string Updates = "https://github.com/nTaro-Dev/RamAuto-y-FpsAuto/releases/latest";
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
     [StructLayout(LayoutKind.Sequential)]
@@ -52,6 +53,7 @@ static class RamAuto
     [DllImport("user32")] static extern bool DestroyIcon(IntPtr h);
     [DllImport("user32")] static extern bool SetProcessDPIAware();
     [DllImport("kernel32", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder path, ref int size);
+    [DllImport("shell32")] static extern int SHQueryUserNotificationState(out int state);
     [DllImport("user32")] static extern bool RegisterHotKey(IntPtr w, int id, uint modifiers, uint key);
     [DllImport("kernel32", EntryPoint = "K32GetProcessMemoryInfo")] static extern bool GetProcessMemoryInfo(IntPtr h, ref MemCounters c, int size);
     [DllImport("kernel32")] static extern bool SetSystemFileCacheSize(IntPtr min, IntPtr max, int flags);
@@ -92,7 +94,7 @@ static class RamAuto
     {
         name = name.ToLowerInvariant();
         if (never.Contains(name)) return true;
-        foreach (var s in Skip) if (name.StartsWith(s)) return true;
+        foreach (var s in Skip.Concat(Core)) if (name.StartsWith(s)) return true;
         DateTime t;
         if (auto && resting.TryGetValue(name, out t) && now < t) return true;
         return lastUsed.TryGetValue(name, out t) && now - t < RecentlyUsed;
@@ -109,6 +111,12 @@ static class RamAuto
             try { win.BeginInvoke(done, failed); } catch (InvalidOperationException) { }   // closed meanwhile
         });
     }
+
+    // If little came back, the RAM is really in use: wait longer each time instead of thrashing the disk.
+    static int NextWait(int before, long gained) { return gained >= 300 ? 3 : Math.Min(60, Math.Max(15, before * 2)); }
+
+    // A game or video fills the screen. Windows' caches can wait: cleaning them could cause a hitch.
+    static bool FullScreen() { int state; return SHQueryUserNotificationState(out state) == 0 && state >= 2 && state <= 4; }
 
     static bool CameBack(long before, long now) { return now > before / 10 * 7; }
 
@@ -278,14 +286,26 @@ static class RamAuto
         tray.Text = string.Format("RamAuto" + (IsAdmin ? " (admin)" : "") + ": {0}% en uso, {1:N1} GB libres", m.Load, m.Avail / 1073741824.0);
         if (win.Visible && DateTime.Now.Second % 2 == 0) win.ShowStats(m);
         if (!autoOn || m.Load < Red || DateTime.UtcNow < nextAuto) return;
-        // If little came back, the RAM is really in use: wait longer instead of thrashing the disk.
-        nextAuto = DateTime.UtcNow.AddMinutes(Clean("auto") < 300 ? 15 : 3);
-        if (IsAdmin) DeepHere(delegate { });
+        wait = NextWait(wait, Clean("auto"));
+        nextAuto = DateTime.UtcNow.AddMinutes(wait);
+        if (IsAdmin && !FullScreen()) DeepHere(delegate { });
+    }
+
+    static string ExeIn(string command) { return command.StartsWith("\"") && command.IndexOf('"', 1) > 0 ? command.Substring(1, command.IndexOf('"', 1) - 1) : command; }
+
+    // The copy of RamAuto that Windows starts, which may not be this one. Null when none.
+    static string StartupExe()
+    {
+        using (var k = Registry.CurrentUser.OpenSubKey(RunKey))
+        {
+            var command = k == null ? null : k.GetValue("RamAuto") as string;
+            return command == null ? null : ExeIn(command);
+        }
     }
 
     static bool StartsWithWindows
     {
-        get { using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("RamAuto") != null; }
+        get { return string.Equals(StartupExe(), Application.ExecutablePath, StringComparison.OrdinalIgnoreCase); }
         set
         {
             using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
@@ -367,7 +387,7 @@ static class RamAuto
     {
         const int W = 380, Pad = 14, In = 28, Inner = W - 2 * In, Rows = 5, RowH = 28;   // In: where the content of a card starts
         const int HeroY = 14, ButtonsY = 158, AppsY = 208, SetY = 406, LogY = 524, H = 626;
-        static readonly Regex Line = new Regex(@"^\S+ (\d\d:\d\d):\d\d (\w+): (\d+)% -> (\d+)%, ([+-]?\d+) MB");
+        static readonly Regex Line = new Regex(@"^(\d{4})-(\d\d)-(\d\d) (\d\d:\d\d):\d\d (\w+): (\d+)% -> (\d+)%, ([+-]?\d+) MB");
         static readonly Dictionary<string, KeyValuePair<string, Image>> looks = new Dictionary<string, KeyValuePair<string, Image>>();   // friendly name and icon
         readonly Font big = F(25, FontStyle.Bold), title = F(18, FontStyle.Bold), head = F(13, FontStyle.Bold), body = F(13, FontStyle.Regular), small = F(12, FontStyle.Regular);
         readonly List<Match> history = new List<Match>();
@@ -399,6 +419,7 @@ static class RamAuto
         {
             Red = Math.Max(60, Math.Min(95, Red + by));
             auto.Text = "Limpiar solo al " + Red + "%";
+            wait = 3; nextAuto = DateTime.UtcNow.AddSeconds(5);   // a new limit starts afresh, once the user stops clicking
             SaveSettings();
             ShowStats(Mem());
         }
@@ -497,9 +518,28 @@ static class RamAuto
                 foreach (var p in Process.GetProcessesByName(name))
                     using (p)
                         try { asked |= p.CloseMainWindow(); } catch (InvalidOperationException) { }
-                if (!asked) MessageBox.Show(this, name + " no tiene ninguna ventana abierta. Ciérrala desde su icono junto al reloj.", "RamAuto");
+                if (!asked) MessageBox.Show(this, name + " no tiene ninguna ventana abierta. Ciérrala desde su icono junto al reloj o usa \"Forzar cierre\".", "RamAuto");
             };
             menu.Items.Add(close);
+            string path = ((AppUse)apps.SelectedItems[0].Tag).Path;
+            var kill = new ToolStripMenuItem("Forzar cierre de " + name + "…")
+            {
+                // Never for parts of Windows, nor when we could not tell what it is.
+                Enabled = close.Enabled && path != null && !path.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.Windows), StringComparison.OrdinalIgnoreCase)
+            };
+            kill.Click += delegate
+            {
+                if (MessageBox.Show(this, "¿Forzar el cierre de " + name + "?\n\nSe pierde todo lo que no hayas guardado.", "RamAuto", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                bool denied = false;
+                foreach (var p in Process.GetProcessesByName(name))
+                    using (p)
+                        try { p.Kill(); }
+                        catch (InvalidOperationException) { }   // already gone
+                        catch (System.ComponentModel.Win32Exception) { denied = true; }
+                if (denied) MessageBox.Show(this, "Windows no dejó cerrar parte de " + name + ". Prueba con el modo administrador.", "RamAuto");
+                ShowStats(Mem());
+            };
+            menu.Items.Add(kill);
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -604,10 +644,11 @@ static class RamAuto
             for (int i = 0; i < history.Count; i++)
             {
                 var h = history[i].Groups;
-                int mb = int.Parse(h[5].Value), y = LogY + 33 + i * 22;
-                Write(g, h[1].Value, small, Soft, In, y, 44, TextFormatFlags.Left);
-                Write(g, h[2].Value, small, Soft, In + 48, y, 70, TextFormatFlags.Left);
-                Write(g, h[3].Value + "% → " + h[4].Value + "%", small, Bright, In + 124, y, 110, TextFormatFlags.Left);
+                int mb = int.Parse(h[8].Value), y = LogY + 33 + i * 22;
+                bool today = h[1].Value + h[2].Value + h[3].Value == DateTime.Now.ToString("yyyyMMdd");
+                Write(g, today ? h[4].Value : h[3].Value + "/" + h[2].Value, small, Soft, In, y, 44, TextFormatFlags.Left);
+                Write(g, h[5].Value, small, Soft, In + 48, y, 70, TextFormatFlags.Left);
+                Write(g, h[6].Value + "% → " + h[7].Value + "%", small, Bright, In + 124, y, 110, TextFormatFlags.Left);
                 Write(g, mb >= 50 ? "+" + mb + " MB" : "sin mejora", small, mb >= 50 ? UiColor(0) : Soft, W - In - 90, y, 90, TextFormatFlags.Right);
             }
         }
@@ -658,7 +699,7 @@ static class RamAuto
             {
                 e.Cancel = true;
                 Hide();
-                tray.ShowBalloonTip(3000, "RamAuto sigue activo", "Está junto al reloj. Doble clic para abrirlo.", ToolTipIcon.Info);
+                tray.ShowBalloonTip(3000, "RamAuto sigue activo", "Está junto al reloj. Haz clic en él para abrirlo.", ToolTipIcon.Info);
             }
             base.OnFormClosing(e);
         }
@@ -681,6 +722,8 @@ static class RamAuto
             ShouldSkip("SPOTIFY", now, false), ShouldSkip("RobloxPlayerBeta", now, false), ShouldSkip("lsass", now, false), ShouldSkip("EasyAntiCheat_EOS", now, false),
             ShouldSkip("Word", now, false), !ShouldSkip("Excel", now, true),
             ShouldSkip("chrome", now, true), !ShouldSkip("chrome", now, false), !ShouldSkip("edge", now, true),
+            ShouldSkip("FpsAuto", now, true), NextWait(3, 700) == 3, NextWait(3, 50) == 15, NextWait(15, 50) == 30, NextWait(60, 50) == 60, NextWait(60, 700) == 3,
+            ExeIn("\"C:\\a b\\R.exe\" --tray") == "C:\\a b\\R.exe", ExeIn("C:\\R.exe") == "C:\\R.exe",
             CameBack(100, 80), !CameBack(100, 40),
             TopApps(5).Count == 5 && TopApps(5)[0].Bytes >= TopApps(5)[4].Bytes
         };
@@ -716,16 +759,18 @@ static class RamAuto
             SetProcessDPIAware();
             Application.EnableVisualStyles();
             using (var g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96f;
-            if (StartsWithWindows) StartsWithWindows = true;   // refresh path and arguments
+            string starts = StartupExe();
+            if (starts != null && !File.Exists(starts)) StartsWithWindows = true;   // the folder was moved; another working copy is left alone
             tray = new NotifyIcon();
             win = new MainWindow();
             GC.KeepAlive(win.Handle);   // the shortcut needs the window handle even when starting hidden
             tray.ContextMenu = new ContextMenu(new[] {
                 new MenuItem("Abrir", delegate { win.Open(); }),
                 new MenuItem("Limpiar ahora", delegate { CleanAndTell("manual"); }),
+                new MenuItem("Buscar actualizaciones (tienes la " + typeof(RamAuto).Assembly.GetName().Version.ToString(2) + ")", delegate { Process.Start(Updates); }),
                 new MenuItem("-"),
                 new MenuItem("Salir", delegate { tray.Visible = false; win.Quit(); }) });
-            tray.DoubleClick += delegate { win.Open(); };
+            tray.MouseClick += delegate(object o, MouseEventArgs e) { if (e.Button == MouseButtons.Left) win.Open(); };
             Tick();
             tray.Visible = true;
             var timer = new System.Windows.Forms.Timer { Interval = 1000 };

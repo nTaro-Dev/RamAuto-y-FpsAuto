@@ -18,12 +18,13 @@ static class Program
 
 sealed class MainWindow : Form
 {
-    const int W = 420, Pad = 14, In = 28, HeroY = 14, PickY = 114, TickY = 342, StartY = 430, HelpY = 486, H = 586;   // In: where the content of a card starts
+    const int W = 420, Pad = 14, In = 28, HeroY = 14, PickY = 126, TickY = 354, StartY = 442, HelpY = 498, H = 598;   // In: where the content of a card starts
     static readonly string SettingsFile = Path.Combine(AppContext.BaseDirectory, "ajustes.txt");
     static readonly int[] Percents = { 100, 75, 67, 50 }, Sharps = { 0, 3, 5, 8 };
     readonly Options opt = new();
     readonly Font big, head, body, small;
     readonly BigButton start;
+    const string Updates = "https://github.com/nTaro-Dev/RamAuto-y-FpsAuto/releases/latest";
     readonly ToolTip tips = new();
     readonly System.Windows.Forms.Timer tick = new() { Interval = 500 };
     Scaler scaler;
@@ -52,11 +53,16 @@ sealed class MainWindow : Form
         {
             if (scaler != null) { Stop(); return; }
             start.Enabled = false;
-            for (int i = 3; i > 0; i--) { Say($"Empieza en {i}…", "Cambia ahora a la ventana del juego"); await Task.Delay(1000); }
+            for (int i = 3; i > 0; i--) { Say($"Empieza en {i}…", "Cambia ahora a la ventana del juego"); await Task.Delay(1000); if (IsDisposed) return; }
             start.Enabled = true;
             if (scaler == null) Begin();
         };
-        tick.Tick += (_, _) => { if (scaler != null && scaler.Rate != "") Say(scaler.Rate, playing); };
+        var link = new LinkLabel { Text = "Versión " + typeof(MainWindow).Assembly.GetName().Version.ToString(2) + " · Actualizaciones", Font = small, BackColor = Ui.Card, LinkColor = Ui.Soft, ActiveLinkColor = Ui.Bright,
+            LinkBehavior = LinkBehavior.HoverUnderline, TextAlign = ContentAlignment.MiddleRight, Bounds = Box(W - In - 180, HeroY + 74, 180, 20) };
+        link.LinkClicked += (_, _) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Updates) { UseShellExecute = true });
+        tips.SetToolTip(link, "Abre la página de descargas en el navegador");
+        Controls.Add(link);
+        tick.Tick += (_, _) => { if (scaler != null && scaler.Rate != "") Say(scaler.Rate, scaler.Hint != "" ? scaler.Hint : playing); };
         tick.Start();
     }
 

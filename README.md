@@ -9,8 +9,8 @@ Limpia la RAM de las apps que no estás usando.
 ![RamAuto](imagenes/ramauto.png)
 
 - Limpia solo al llegar al límite que elijas, o al momento con **Ctrl+Alt+L**.
-- Muestra qué apps gastan más RAM. Puedes cerrarlas o protegerlas.
-- No toca la app que estás usando, Roblox ni los anticheats más conocidos.
+- Muestra qué apps gastan más RAM. Puedes cerrarlas, forzar su cierre o protegerlas.
+- No toca la app que estás usando, FpsAuto, Roblox ni los anticheats más conocidos.
 - **Modo administrador** opcional: también limpia servicios y cachés de Windows.
 
 No sustituye a tener más RAM.
@@ -23,6 +23,8 @@ Agranda un juego en ventana a pantalla completa y crea fotogramas intermedios (x
 
 1. Pon el juego en modo ventana.
 2. Entra al juego y pulsa **Ctrl+Alt+S**. Púlsalo otra vez para parar.
+
+Si la gráfica no puede con los fotogramas elegidos, FpsAuto baja solo y te avisa.
 
 Los fotogramas generados dan fluidez, pero añaden un poco de retraso. Para ganar FPS reales, baja la resolución del juego desde la app.
 

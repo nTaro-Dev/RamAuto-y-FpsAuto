@@ -37,7 +37,7 @@ sealed class Scaler : Form
     volatile bool stop, showing;
     bool cursorHidden;
     public string Error;                 // why it stopped by itself, if it did
-    public volatile string Rate = "";
+    public volatile string Rate = "", Hint = "";     // Hint: something the user should know while it runs
 
     public Scaler(IntPtr game, Options opt)
     {
@@ -111,6 +111,7 @@ sealed class Scaler : Form
     {
         if (!IsWindow(game)) { Finish("El juego se cerró"); return; }
         if (Error != null) { Finish(Error); return; }
+        if (!IsIconic(game) && Screen.FromHandle(game).Bounds != screen) { Finish("Cambió la pantalla: empieza otra vez"); return; }
         bool front = GetForegroundWindow() == game && !IsIconic(game) && ClientOnScreen(out _);
         if (front != showing)
         {
@@ -148,7 +149,8 @@ sealed class Scaler : Form
         {
             var clock = Stopwatch.StartNew();
             double last = 0, gap = 0, hudAt = 0;
-            int real = 0, shown = 0;
+            int real = 0, shown = 0, late = 0, slow = 0, cap = 4, asked = opt.Multiply;
+            bool light = opt.Light, any = false;   // any: at least one picture arrived
             bool ready = false;          // the previous frame can be used to make in-between ones
             void WaitUntil(double ms)
             {
@@ -175,12 +177,20 @@ sealed class Scaler : Form
                 {
                     double s = (start - hudAt) / 1000;
                     Rate = $"{real / s:F0} → {shown / s:F0} FPS";
+                    if (asked != opt.Multiply || light != opt.Light) { asked = opt.Multiply; light = opt.Light; cap = 4; slow = 0; }
+                    // Frames piling up for a whole second: making extra ones takes longer than the game's own.
+                    slow = start > 2000 && late * 4 > real ? slow + 1 : 0;
+                    int now = Math.Min(asked, cap);
+                    if (slow >= 2 && now > 1) { cap = now - 1; slow = 0; }
+                    Hint = !any && start > 3000 ? "No llega imagen: pon el juego en modo ventana"
+                        : cap < asked ? (cap == 1 ? "Sin generar" : $"Bajado a x{cap}") + ": la gráfica no da" + (opt.Light ? " para más" : ". Prueba Modo ligero") : "";
                     DrawHud();
-                    hudAt = start; real = shown = 0;
+                    hudAt = start; real = shown = late = 0;
                 }
                 Direct3D11CaptureFrame frame = null;
-                for (var f = pool.TryGetNextFrame(); f != null; f = pool.TryGetNextFrame()) { frame?.Dispose(); frame = f; real++; }
+                for (var f = pool.TryGetNextFrame(); f != null; f = pool.TryGetNextFrame()) { if (frame != null) { frame.Dispose(); late++; } frame = f; real++; }
                 if (frame == null) continue;
+                any = true;
                 using (frame)
                 {
                     if (frame.ContentSize.Width != poolSize.Width || frame.ContentSize.Height != poolSize.Height)
@@ -195,7 +205,7 @@ sealed class Scaler : Form
                     if (!showing || !TakeGame(frame)) { ready = false; continue; }
                 }
                 if (fresh) ready = false;
-                int m = opt.Multiply;
+                int m = Math.Min(opt.Multiply, cap);
                 if (m > 1) gpu.Analyze();
                 bool canMake = ready;
                 ready = m > 1;
@@ -228,7 +238,10 @@ sealed class Scaler : Form
         fresh = gpu.SetSource(w, h);
         gpu.NextFrame();
         var iid = typeof(ID3D11Texture2D).GUID;
-        using var tex = new ID3D11Texture2D(frame.Surface.As<IDirect3DDxgiInterfaceAccess>().GetInterface(ref iid));
+        using var surface = frame.Surface;
+        var access = surface.As<IDirect3DDxgiInterfaceAccess>();
+        using var tex = new ID3D11Texture2D(access.GetInterface(ref iid));
+        Marshal.ReleaseComObject(access);   // dozens per second: too many to leave to the garbage collector
         gpu.Ctx.CopySubresourceRegion(gpu.Current.T, 0, 0, 0, 0, tex, 0, new Vortice.Mathematics.Box(x, y, 0, x + w, y + h, 1));
         return true;
     }
