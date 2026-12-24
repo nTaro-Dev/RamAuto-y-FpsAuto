@@ -1,4 +1,4 @@
-# RamAuto y FpsAuto
+# Regalo Tom Navidad
 
 Dos apps pequeñas y gratuitas para Windows 10 y 11 (64 bits). Descárgalas en **Releases**, no hay que instalar nada.
 
