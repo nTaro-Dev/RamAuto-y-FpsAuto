@@ -2,20 +2,15 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
-using Windows.Foundation.Metadata;
 using Windows.Graphics.Capture;
-using Windows.Graphics.DirectX;
-using Windows.Graphics.DirectX.Direct3D11;
-using WinRT;
 
 sealed class Options
 {
     public volatile int Multiply = 2, Sharp = 5, GamePercent = 100;   // Sharp: 0 to 10
-    public volatile bool ShowFps = true, Light;
+    public volatile bool ShowFps = true, Light, Counter;
 }
 
 // A click-through window over the whole monitor that shows the game bigger and with extra frames.
-// It only looks at the game's picture, the way a recorder does: nothing is injected into the game.
 sealed class Scaler : Form
 {
     readonly IntPtr game;
@@ -25,18 +20,16 @@ sealed class Scaler : Form
     readonly Gpu gpu;
     readonly IDXGISwapChain1 chain;
     readonly ID3D11RenderTargetView back;
-    readonly IDirect3DDevice winrtDevice;
-    readonly Direct3D11CaptureFramePool pool;
-    readonly GraphicsCaptureSession session;
+    readonly WindowCapture capture;
     readonly AutoResetEvent arrived = new(false);
     readonly System.Windows.Forms.Timer watch = new() { Interval = 50 };
     readonly Thread thread;
     readonly Placement before = new();
     readonly bool resized;
-    Windows.Graphics.SizeInt32 poolSize;
     volatile bool stop, showing;
     bool cursorHidden;
     public string Error;                 // why it stopped by itself, if it did
+    public Exception Failure;            // the details, when it was a real error
     public volatile string Rate = "", Hint = "";     // Hint: something the user should know while it runs
 
     public Scaler(IntPtr game, Options opt)
@@ -44,8 +37,7 @@ sealed class Scaler : Form
         this.game = game; this.opt = opt;
         var monitor = Screen.FromHandle(game);
         screen = monitor.Bounds;
-        var mode = new DevMode { Size = (short)Marshal.SizeOf<DevMode>() };
-        refresh = EnumDisplaySettings(monitor.DeviceName, -1, ref mode) && mode.Frequency > 1 ? mode.Frequency : 60;
+        refresh = Win.Refresh(monitor);
         if (opt.GamePercent < 100) { GetWindowPlacement(game, before); resized = true; ShrinkGame(); }
         try
         {
@@ -63,25 +55,10 @@ sealed class Scaler : Form
                     BufferUsage = Usage.RenderTargetOutput, SampleDescription = new SampleDescription(1, 0), SwapEffect = SwapEffect.FlipDiscard, Scaling = Scaling.Stretch
                 });
                 factory.MakeWindowAssociation(Handle, WindowAssociationFlags.IgnoreAll);
-                Marshal.ThrowExceptionForHR(CreateDirect3D11DeviceFromDXGIDevice(dxgi.NativePointer, out var p));
-                winrtDevice = MarshalInterface<IDirect3DDevice>.FromAbi(p);
-                Marshal.Release(p);
             }
             using (var buffer = chain.GetBuffer<ID3D11Texture2D>(0)) back = gpu.Device.CreateRenderTargetView(buffer);
 
-            var iid = new Guid("79C3F95B-31F7-4EC2-A464-632EF5D30760");
-            var abi = GraphicsCaptureItem.As<IGraphicsCaptureItemInterop>().CreateForWindow(game, ref iid);
-            var item = GraphicsCaptureItem.FromAbi(abi);
-            Marshal.Release(abi);
-            poolSize = item.Size;
-            pool = Direct3D11CaptureFramePool.CreateFreeThreaded(winrtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 3, poolSize);
-            pool.FrameArrived += (_, _) => arrived.Set();
-            session = pool.CreateCaptureSession(item);
-            const string type = "Windows.Graphics.Capture.GraphicsCaptureSession";
-            if (ApiInformation.IsPropertyPresent(type, "IsBorderRequired")) session.IsBorderRequired = false;
-            if (ApiInformation.IsPropertyPresent(type, "MinUpdateInterval")) session.MinUpdateInterval = TimeSpan.FromMilliseconds(1);   // otherwise Windows stops at 60 FPS
-            session.IsCursorCaptureEnabled = false;   // the pointer is drawn by DrawPointer
-            session.StartCapture();
+            capture = new WindowCapture(gpu.Device, game, _ => arrived.Set());
         }
         catch { Release(); throw; }
         MagInitialize();
@@ -94,16 +71,16 @@ sealed class Scaler : Form
 
     protected override CreateParams CreateParams
     {
-        get { var c = base.CreateParams; c.ExStyle |= 0x080800A8; return c; }   // no-activate, layered, tool window, click-through, topmost
+        get { var c = base.CreateParams; c.ExStyle |= Win.GlassStyle; return c; }
     }
     protected override bool ShowWithoutActivation => true;
 
     void ShrinkGame()
     {
-        ShowWindow(game, 9);   // leave maximized, or the size cannot change
-        GetWindowRect(game, out var o); GetClientRect(game, out var c);
+        Win.ShowWindow(game, 9);   // leave maximized, or the size cannot change
+        GetWindowRect(game, out var o); Win.GetClientRect(game, out var c);
         int w = screen.Width * opt.GamePercent / 100 + (o.R - o.L) - c.R, h = screen.Height * opt.GamePercent / 100 + (o.B - o.T) - c.B;
-        SetWindowPos(game, IntPtr.Zero, screen.X + (screen.Width - w) / 2, screen.Y + (screen.Height - h) / 2, w, h, 0x14);
+        Win.SetWindowPos(game, IntPtr.Zero, screen.X + (screen.Width - w) / 2, screen.Y + (screen.Height - h) / 2, w, h, 0x14);
     }
 
     // Covers the screen only while the game is in front, so Alt+Tab always works.
@@ -111,13 +88,13 @@ sealed class Scaler : Form
     {
         if (!IsWindow(game)) { Finish("El juego se cerró"); return; }
         if (Error != null) { Finish(Error); return; }
-        if (!IsIconic(game) && Screen.FromHandle(game).Bounds != screen) { Finish("Cambió la pantalla: empieza otra vez"); return; }
-        bool front = GetForegroundWindow() == game && !IsIconic(game) && ClientOnScreen(out _);
+        if (!Win.IsIconic(game) && Screen.FromHandle(game).Bounds != screen) { Finish("Cambió la pantalla: empieza otra vez"); return; }
+        bool front = Win.GetForegroundWindow() == game && ClientOnScreen(out _);
         if (front != showing)
         {
             showing = front;
-            if (front) { ShowWindow(Handle, 4); SetWindowPos(Handle, -1, screen.X, screen.Y, screen.Width, screen.Height, 0x10); }
-            else ShowWindow(Handle, 0);
+            if (front) { Win.ShowWindow(Handle, 4); Win.SetWindowPos(Handle, -1, screen.X, screen.Y, screen.Width, screen.Height, 0x10); }
+            else Win.ShowWindow(Handle, 0);
             HideCursor(front);
         }
         // The real pointer stays inside the small game window; DrawPointer paints it in the scaled picture.
@@ -134,13 +111,7 @@ sealed class Scaler : Form
 
     void Finish(string why) { Error = why; watch.Stop(); BeginInvoke(Close); }
 
-    bool ClientOnScreen(out Rect r)
-    {
-        var p = new Point();
-        bool ok = GetClientRect(game, out r) && ClientToScreen(game, ref p);
-        r.L = p.X; r.T = p.Y; r.R += p.X; r.B += p.Y;
-        return ok && r.R - r.L >= 64 && r.B - r.T >= 64;
-    }
+    bool ClientOnScreen(out Win.Rect r) => Win.ClientOnScreen(game, out r);
 
     void Loop()
     {
@@ -188,17 +159,12 @@ sealed class Scaler : Form
                     hudAt = start; real = shown = late = 0;
                 }
                 Direct3D11CaptureFrame frame = null;
-                for (var f = pool.TryGetNextFrame(); f != null; f = pool.TryGetNextFrame()) { if (frame != null) { frame.Dispose(); late++; } frame = f; real++; }
+                for (var f = capture.Next(); f != null; f = capture.Next()) { if (frame != null) { frame.Dispose(); late++; } frame = f; real++; }
                 if (frame == null) continue;
                 any = true;
                 using (frame)
                 {
-                    if (frame.ContentSize.Width != poolSize.Width || frame.ContentSize.Height != poolSize.Height)
-                    {
-                        poolSize = frame.ContentSize; ready = false;
-                        if (poolSize.Width > 0 && poolSize.Height > 0) pool.Recreate(winrtDevice, DirectXPixelFormat.B8G8R8A8UIntNormalized, 3, poolSize);
-                        continue;
-                    }
+                    if (frame.ContentSize.Width != capture.Size.Width || frame.ContentSize.Height != capture.Size.Height) { capture.Resize(frame.ContentSize); ready = false; continue; }
                     double at = frame.SystemRelativeTime.TotalMilliseconds, d = at - last;
                     last = at;
                     if (d > 200) ready = false; else gap = gap == 0 ? d : gap * 0.9 + d * 0.1;
@@ -222,7 +188,7 @@ sealed class Scaler : Form
                 Show(gpu.Current);
             }
         }
-        catch (Exception e) { Error = "Se paró por un error: " + e.Message; }
+        catch (Exception e) { Failure = e; Error = Trouble.Explain(e); }
         finally { timeEndPeriod(1); }
     }
 
@@ -233,15 +199,11 @@ sealed class Scaler : Form
     {
         if (!ClientOnScreen(out var c) || DwmGetWindowAttribute(game, 9, out var o, 16) != 0) return false;
         int x = Math.Max(0, c.L - o.L), y = Math.Max(0, c.T - o.T);
-        int w = Math.Min(c.R - c.L, poolSize.Width - x), h = Math.Min(c.B - c.T, poolSize.Height - y);
+        int w = Math.Min(c.R - c.L, capture.Size.Width - x), h = Math.Min(c.B - c.T, capture.Size.Height - y);
         if (w < 64 || h < 64) return false;
         fresh = gpu.SetSource(w, h);
         gpu.NextFrame();
-        var iid = typeof(ID3D11Texture2D).GUID;
-        using var surface = frame.Surface;
-        var access = surface.As<IDirect3DDxgiInterfaceAccess>();
-        using var tex = new ID3D11Texture2D(access.GetInterface(ref iid));
-        Marshal.ReleaseComObject(access);   // dozens per second: too many to leave to the garbage collector
+        using var tex = WindowCapture.Texture(frame);
         gpu.Ctx.CopySubresourceRegion(gpu.Current.T, 0, 0, 0, 0, tex, 0, new Vortice.Mathematics.Box(x, y, 0, x + w, y + h, 1));
         return true;
     }
@@ -307,7 +269,7 @@ sealed class Scaler : Form
 
     void Release()
     {
-        session?.Dispose(); pool?.Dispose(); back?.Dispose(); chain?.Dispose(); gpu?.Dispose(); winrtDevice?.Dispose();
+        capture?.Dispose(); back?.Dispose(); chain?.Dispose(); gpu?.Dispose();
         if (resized && IsWindow(game)) SetWindowPlacement(game, before);
     }
 
@@ -323,46 +285,24 @@ sealed class Scaler : Form
         base.OnFormClosed(e);
     }
 
-    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int L, T, R, B; }
     [StructLayout(LayoutKind.Sequential)] class Placement { public int Length = 44, Flags, Show, MinX, MinY, MaxX, MaxY, L, T, R, B; }
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    struct DevMode
-    {
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device;
-        public short Spec, Driver, Size, Extra; public int Fields, X, Y, Orientation, FixedOutput;
-        public short Color, Duplex, YRes, TT, Collate;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Form;
-        public short LogPixels; public int Bits, Width, Height, DisplayFlags, Frequency, A, B, C, D, E, F, G, H;
-    }
-    [ComImport, System.Runtime.InteropServices.Guid("3628E81B-3CAC-4C60-B7F4-23CE0E0C3356"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    interface IGraphicsCaptureItemInterop { IntPtr CreateForWindow(IntPtr window, ref Guid iid); }
-    [ComImport, System.Runtime.InteropServices.Guid("A9B3D012-3DF2-4EE3-B8D1-8695F457D3C1"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    interface IDirect3DDxgiInterfaceAccess { IntPtr GetInterface(ref Guid iid); }
     struct CursorInfo { public int Size, Flags; public IntPtr Cursor; public Point At; }
     struct IconInfo { public int IsIcon, X, Y; public IntPtr Mask, Color; }
     [DllImport("user32")] static extern bool GetCursorInfo(ref CursorInfo c);
     [DllImport("user32")] static extern bool GetIconInfo(IntPtr icon, out IconInfo i);
     [DllImport("user32")] static extern bool DrawIconEx(IntPtr dc, int x, int y, IntPtr icon, int w, int h, int step, IntPtr brush, int flags);
     [DllImport("gdi32")] static extern bool DeleteObject(IntPtr o);
-    [DllImport("d3d11")] static extern int CreateDirect3D11DeviceFromDXGIDevice(IntPtr dxgi, out IntPtr device);
-    [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr w, int what, out Rect r, int size);
+    [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr w, int what, out Win.Rect r, int size);
     [DllImport("winmm")] static extern uint timeBeginPeriod(uint ms);
     [DllImport("winmm")] static extern uint timeEndPeriod(uint ms);
     [DllImport("magnification")] static extern bool MagInitialize();
     [DllImport("magnification")] static extern bool MagUninitialize();
     [DllImport("magnification")] static extern bool MagShowSystemCursor(bool show);
-    [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32")] static extern bool IsWindow(IntPtr w);
-    [DllImport("user32")] static extern bool IsIconic(IntPtr w);
-    [DllImport("user32")] static extern bool ShowWindow(IntPtr w, int how);
-    [DllImport("user32")] static extern bool GetClientRect(IntPtr w, out Rect r);
-    [DllImport("user32")] static extern bool GetWindowRect(IntPtr w, out Rect r);
-    [DllImport("user32")] static extern bool ClientToScreen(IntPtr w, ref Point p);
-    [DllImport("user32")] static extern bool ClipCursor(ref Rect r);
+    [DllImport("user32")] static extern bool GetWindowRect(IntPtr w, out Win.Rect r);
+    [DllImport("user32")] static extern bool ClipCursor(ref Win.Rect r);
     [DllImport("user32")] static extern bool ClipCursor(IntPtr none);
-    [DllImport("user32")] static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32")] static extern bool SetLayeredWindowAttributes(IntPtr w, uint key, byte alpha, uint flags);
     [DllImport("user32")] static extern bool GetWindowPlacement(IntPtr w, [In, Out] Placement p);
     [DllImport("user32")] static extern bool SetWindowPlacement(IntPtr w, [In] Placement p);
-    [DllImport("user32", CharSet = CharSet.Unicode)] static extern bool EnumDisplaySettings(string device, int mode, ref DevMode d);
 }

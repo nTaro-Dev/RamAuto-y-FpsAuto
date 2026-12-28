@@ -20,7 +20,7 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("RamAuto")]
 [assembly: AssemblyDescription("Limpia la RAM de las apps en segundo plano")]
-[assembly: AssemblyVersion("3.1.0.0")]
+[assembly: AssemblyVersion("3.2.0.0")]
 
 static class RamAuto
 {
@@ -710,6 +710,30 @@ static class RamAuto
         tray.ShowBalloonTip(3000, "RamAuto", "Recuperados " + Math.Max(0, Clean(why)) + " MB", ToolTipIcon.Info);
     }
 
+    static string lastTrouble;
+
+    // Unexpected failure: say it once and leave the details in error.txt for whoever has to fix it.
+    static void Trouble(Exception e)
+    {
+        if (e.ToString() == lastTrouble) return;   // the timer would repeat it every second
+        lastTrouble = e.ToString();
+        string text = string.Format("RamAuto {0}, {1:yyyy-MM-dd HH:mm}\r\nWindows {2}, .NET {3}, administrador: {4}\r\n{5}\r\n",
+            typeof(RamAuto).Assembly.GetName().Version.ToString(2), DateTime.Now, Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuild", "?"), Environment.Version, IsAdmin, e), where = "";
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (home != "") text = text.Replace(home, "(usuario)");
+        foreach (var folder in new[] { Application.StartupPath, Path.GetTempPath() })
+            try
+            {
+                string file = Path.Combine(folder, "error.txt");
+                File.WriteAllText(file, text);
+                where = "\n\nEl detalle está en:\n" + file + "\n\nMándaselo a quien te pasó la app para que lo arregle.";
+                break;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        MessageBox.Show("Algo falló: " + e.Message + where, "RamAuto", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
     static int SelfTest()
     {
         var now = DateTime.UtcNow;
@@ -744,6 +768,9 @@ static class RamAuto
         string arg = args.Length > 0 ? args[0] : "";
         if (arg == "--test") return SelfTest();
         if (arg == "--deep") return Deep();
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += delegate(object o, ThreadExceptionEventArgs e) { Trouble(e.Exception); };
+        AppDomain.CurrentDomain.UnhandledException += delegate(object o, UnhandledExceptionEventArgs e) { Trouble((Exception)e.ExceptionObject); };
         try { if (File.Exists(SettingsFile)) ReadSettings(File.ReadAllLines(SettingsFile)); } catch (IOException) { }
         bool first;
         EventWaitHandle open;

@@ -1,4 +1,4 @@
-﻿RamAuto 3.1 y FpsAuto 2.1
+﻿RamAuto 3.2 y FpsAuto 2.2
 Para Windows 10 u 11 de 64 bits. No hay que instalar nada.
 Si ya tenias una version anterior, cierrala antes de reemplazarla.
 Extrae las carpetas en un sitio fijo (por ejemplo, Documentos) antes de abrirlas.
@@ -18,9 +18,14 @@ FPSAUTO - agranda el juego a pantalla completa y crea fotogramas intermedios
 2. Entra al juego y pulsa Ctrl+Alt+S. Pulsalo otra vez para parar.
 PC flojo: baja "Resolucion del juego" y activa "Modo ligero".
 Si la grafica no puede con x3 o x4, baja solo y te avisa.
+CONTADOR DE FPS UNIVERSAL: Ctrl+Alt+F. Muestra los FPS de la ventana que estes usando,
+sea juego o app (tambien Minecraft). Si pone 165+, el juego va mas rapido que el monitor.
 Los fotogramas generados dan fluidez, pero anaden un poco de retraso.
 Solo mira la imagen del juego, no lo modifica. Aun asi, no se puede garantizar
 como reaccionara el anticheat de cada juego.
+
+SI ALGO FALLA
+Busca el archivo error.txt en la carpeta de la app y mandaselo a quien te la paso.
 
 AVISOS DE WINDOWS
 Puede salir "Windows protegio su PC" porque los programas no tienen firma digital.

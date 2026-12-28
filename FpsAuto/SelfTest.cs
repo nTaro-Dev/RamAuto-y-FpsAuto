@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using System.Text;
 
 // FpsAuto.exe --test [gpu number] [folder for pictures]: draws a fake game where the right answer is known, and measures how close we get.
@@ -79,6 +80,9 @@ static class SelfTest
         var o = new StringBuilder();
         int bad = 0;
         void Check(string what, bool ok) { o.AppendLine((ok ? "BIEN  " : "FALLA ") + what); if (!ok) bad++; }
+        Check("contador", Counter.Label(60, 165) == "60 FPS" && Counter.Label(165, 165) == "165+ FPS" && Counter.Label(0, 60) == "0 FPS"
+            && Counter.Rate(Enumerable.Range(0, 59).Select(i => i * 1000 / 60.0).ToArray()) == 60 && Counter.Rate([]) == 0 && Counter.Rate([5, 15]) == 2);
+        Check("explicar errores", Trouble.Explain(new NotSupportedException("x")) == "x" && Trouble.Explain(new COMException("", unchecked((int)0x887A0005))).Contains("controlador"));
         const int w = 1280, h = 720;
         using var gpu = new Gpu(args.Length > 1 ? int.Parse(args[1]) : 0);
         o.AppendLine("GPU: " + gpu.Name);

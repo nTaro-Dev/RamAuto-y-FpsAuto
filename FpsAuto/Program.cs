@@ -10,15 +10,19 @@ static class Program
         using var only = new Mutex(true, "FpsAuto.SingleInstance", out bool first);
         if (!first) { MessageBox.Show("FpsAuto ya está abierto.", "FpsAuto"); return 0; }
         ApplicationConfiguration.Initialize();
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => Trouble.Tell(e.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Trouble.Tell((Exception)e.ExceptionObject);
         Application.SetColorMode(SystemColorMode.Dark);
-        Application.Run(new MainWindow());
+        try { Application.Run(new MainWindow()); }
+        catch (Exception e) { Trouble.Tell(e); return 1; }
         return 0;
     }
 }
 
 sealed class MainWindow : Form
 {
-    const int W = 420, Pad = 14, In = 28, HeroY = 14, PickY = 126, TickY = 354, StartY = 442, HelpY = 498, H = 598;   // In: where the content of a card starts
+    const int W = 420, Pad = 14, In = 28, HeroY = 14, PickY = 126, TickY = 354, StartY = 474, HelpY = 530, H = 630;   // In: where the content of a card starts
     static readonly string SettingsFile = Path.Combine(AppContext.BaseDirectory, "ajustes.txt");
     static readonly int[] Percents = { 100, 75, 67, 50 }, Sharps = { 0, 3, 5, 8 };
     readonly Options opt = new();
@@ -29,6 +33,8 @@ sealed class MainWindow : Form
     readonly System.Windows.Forms.Timer tick = new() { Interval = 500 };
     Scaler scaler;
     string title = "Listo", detail = "", playing = "";
+    readonly Toggle counting;
+    Counter counter;
     bool hotkey;
 
     public MainWindow()
@@ -36,7 +42,7 @@ sealed class MainWindow : Form
         ReadSettings(opt);
         Ui.Scale = DeviceDpi / 96f;
         big = Ui.F(26, true); head = Ui.F(13, true); body = Ui.F(13); small = Ui.F(12);
-        Text = "FpsAuto"; Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath);
+        Text = "FpsAuto"; try { Icon = Icon.ExtractAssociatedIcon(Environment.ProcessPath); } catch (Exception e) when (e is ArgumentException or IOException) { }   // from a network folder
         AutoScaleMode = AutoScaleMode.None; ClientSize = new Size(Ui.S(W), Ui.S(H));
         FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; StartPosition = FormStartPosition.CenterScreen;
         BackColor = Ui.Back; DoubleBuffered = true;
@@ -46,6 +52,7 @@ sealed class MainWindow : Form
         Pick(2, "Nitidez", "Recupera detalle al agrandar la imagen", Array.IndexOf(Sharps, Sharps.MinBy(v => Math.Abs(v - opt.Sharp))), i => opt.Sharp = Sharps[i], "No", "Baja", "Media", "Alta");
         Switch(TickY + 6, "Modo ligero", "Para PC con gráfica floja: gasta la mitad al generar fotogramas", opt.Light, v => opt.Light = v);
         Switch(TickY + 38, "Mostrar los FPS en el juego", "Arriba a la izquierda: FPS del juego → FPS en pantalla", opt.ShowFps, v => opt.ShowFps = v);
+        counting = Switch(TickY + 70, "Contador de FPS universal (Ctrl+Alt+F)", "Muestra los FPS de la ventana que estés usando, sea juego o app", opt.Counter, v => { opt.Counter = v; Count(v); });
 
         start = new BigButton { Text = "Empezar en 3 segundos", Font = Ui.F(14, true), BackColor = Ui.Back, Cursor = Cursors.Hand, Bounds = Box(Pad, StartY, W - 2 * Pad, 44) };
         Controls.Add(start);
@@ -89,12 +96,21 @@ sealed class MainWindow : Form
         Controls.Add(group);
     }
 
-    void Switch(int y, string text, string tip, bool on, Action<bool> changed)
+    Toggle Switch(int y, string text, string tip, bool on, Action<bool> changed)
     {
         var c = new Toggle { Text = text, Checked = on, Font = body, BackColor = Ui.Card, Bounds = Box(In, y, W - 2 * In, 32), Cursor = Cursors.Hand };
         c.CheckedChanged += (_, _) => { changed(c.Checked); Save(); };
         tips.SetToolTip(c, tip);
         Controls.Add(c);
+        return c;
+    }
+
+    void Count(bool on)
+    {
+        counter?.Close(); counter = null;
+        if (!on) return;
+        try { counter = new Counter(() => scaler != null); }   // while scaling, the FPS are already in the picture
+        catch (Exception e) { counting.Checked = false; Trouble.Tell(e); }
     }
 
     void Say(string what, string more)
@@ -130,23 +146,24 @@ sealed class MainWindow : Form
     {
         base.OnHandleCreated(e);
         hotkey = RegisterHotKey(Handle, 1, 0x4003, (uint)Keys.S);
+        RegisterHotKey(Handle, 2, 0x4003, (uint)Keys.F);
         Ready();
+        if (opt.Counter && counter == null) Count(true);
     }
 
     protected override void WndProc(ref Message m)
     {
         base.WndProc(ref m);
-        if (m.Msg == 0x0312) { if (scaler != null) Stop(); else if (start.Enabled) Begin(); }
+        if (m.Msg == 0x0312 && m.WParam == 2) counting.Checked = !counting.Checked;
+        else if (m.Msg == 0x0312) { if (scaler != null) Stop(); else if (start.Enabled) Begin(); }
     }
 
     void Begin()
     {
-        var game = Scaler.GetForegroundWindow();
-        var kind = new StringBuilder(64);
-        GetClassName(game, kind, 64);
-        if (game == IntPtr.Zero || game == Handle || kind.ToString() is "Progman" or "WorkerW" or "Shell_TrayWnd") { Say("Falta el juego", "Primero entra en la ventana del juego"); return; }
+        var game = Win.GetForegroundWindow();
+        if (!Win.IsApp(game)) { Say("Falta el juego", "Primero entra en la ventana del juego"); return; }
         try { scaler = new Scaler(game, opt); }
-        catch (Exception e) { Say("No se pudo", "Windows no deja capturar esa ventana"); MessageBox.Show(this, e.Message, "FpsAuto"); return; }
+        catch (Exception e) { Say("No se pudo", "No se puede escalar esa ventana"); Trouble.Tell(e); return; }
         var name = new StringBuilder(128);
         GetWindowText(game, name, 128);
         playing = name.ToString();
@@ -157,12 +174,13 @@ sealed class MainWindow : Form
             scaler = null;
             start.Text = "Empezar en 3 segundos"; start.Quiet = false;
             if (((Scaler)o).Error is string why) Say("Parado", why); else Ready();
+            if (((Scaler)o).Failure is Exception f) BeginInvoke(() => Trouble.Tell(f));
         };
     }
 
     void Stop() => scaler.Close();
 
-    protected override void OnFormClosing(FormClosingEventArgs e) { scaler?.Close(); base.OnFormClosing(e); }
+    protected override void OnFormClosing(FormClosingEventArgs e) { scaler?.Close(); counter?.Close(); base.OnFormClosing(e); }
 
     static void ReadSettings(Options o)
     {
@@ -181,6 +199,7 @@ sealed class MainWindow : Form
                     case "nitidez": o.Sharp = Math.Clamp(n, 0, 10); break;
                     case "ligero": o.Light = n != 0; break;
                     case "fps": o.ShowFps = n != 0; break;
+                    case "contador": o.Counter = n != 0; break;
                 }
             }
         }
@@ -189,7 +208,7 @@ sealed class MainWindow : Form
 
     void Save()
     {
-        try { File.WriteAllLines(SettingsFile, new[] { "generar=" + opt.Multiply, "resolucion=" + opt.GamePercent, "nitidez=" + opt.Sharp, "ligero=" + (opt.Light ? 1 : 0), "fps=" + (opt.ShowFps ? 1 : 0) }); }
+        try { File.WriteAllLines(SettingsFile, new[] { "generar=" + opt.Multiply, "resolucion=" + opt.GamePercent, "nitidez=" + opt.Sharp, "ligero=" + (opt.Light ? 1 : 0), "fps=" + (opt.ShowFps ? 1 : 0), "contador=" + (opt.Counter ? 1 : 0) }); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
@@ -203,5 +222,4 @@ sealed class MainWindow : Form
 
     [DllImport("user32")] static extern bool RegisterHotKey(IntPtr w, int id, uint modifiers, uint key);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr w, StringBuilder text, int max);
-    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr w, StringBuilder name, int max);
 }

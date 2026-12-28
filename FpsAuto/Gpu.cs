@@ -43,13 +43,7 @@ sealed class Gpu : IDisposable
 
     public Gpu(int adapterIndex = 0)
     {
-        using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
-        factory.EnumAdapters1((uint)adapterIndex, out var adapter).CheckError();
-        using (adapter)
-        {
-            Name = adapter.Description1.Description;
-            D3D11.D3D11CreateDevice(adapter, DriverType.Unknown, DeviceCreationFlags.BgraSupport, new[] { FeatureLevel.Level_11_0 }, out Device, out Ctx).CheckError();
-        }
+        (Device, Ctx, Name) = NewDevice(adapterIndex, FeatureLevel.Level_11_0);
         using (var mt = Device.QueryInterface<ID3D11Multithread>()) mt.SetMultithreadProtected(true);   // the capture API uses the device from its own thread
         using var stream = typeof(Gpu).Assembly.GetManifestResourceStream("shaders.hlsl");
         string code = new StreamReader(stream).ReadToEnd();
@@ -62,6 +56,17 @@ sealed class Gpu : IDisposable
         final = Device.CreatePixelShader(C("PSFinal", "ps_5_0"));
         cb = Device.CreateBuffer(new BufferDescription((uint)Marshal.SizeOf<Consts>(), BindFlags.ConstantBuffer));
         linear = Device.CreateSamplerState(new SamplerDescription(Filter.MinMagMipLinear, TextureAddressMode.Clamp, TextureAddressMode.Clamp, TextureAddressMode.Clamp));
+    }
+
+    // The first graphics card, from the given one on, that can do it: the main one may be too old or a virtual display.
+    public static (ID3D11Device Device, ID3D11DeviceContext Ctx, string Name) NewDevice(int from, params FeatureLevel[] levels)
+    {
+        using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
+        for (uint i = (uint)from; factory.EnumAdapters1(i, out var adapter).Success; i++)
+            using (adapter)
+                if (D3D11.D3D11CreateDevice(adapter, DriverType.Unknown, DeviceCreationFlags.BgraSupport, levels, out ID3D11Device device, out ID3D11DeviceContext ctx).Success)
+                    return (device, ctx, adapter.Description1.Description);
+        throw new NotSupportedException("Ninguna gráfica de esta PC es compatible con DirectX 11, que FpsAuto necesita. Actualiza el controlador de la gráfica.");
     }
 
     public Tex Current => cur;

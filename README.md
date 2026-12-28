@@ -28,11 +28,17 @@ Si la gráfica no puede con los fotogramas elegidos, FpsAuto baja solo y te avis
 
 Los fotogramas generados dan fluidez, pero añaden un poco de retraso. Para ganar FPS reales, baja la resolución del juego desde la app.
 
+**Contador de FPS universal:** actívalo en la ventana o con **Ctrl+Alt+F**. Muestra los FPS de la ventana que estés usando, sea un juego o una app, también Minecraft Java. Cuenta lo que llega a la pantalla: si el juego va más rápido que el monitor, verás por ejemplo `165+`.
+
 Solo captura la imagen del juego, no lo modifica. Aun así, no se puede garantizar cómo reaccionará cada anticheat.
 
 ## Avisos de Windows
 
 Las apps no tienen firma digital, así que puede salir "Windows protegió su PC". Windows Defender marcó una versión anterior de RamAuto como `Bearfoos.A!ml`. Si tu antivirus bloquea alguna, no lo desactives: abre un *issue*.
+
+## Si algo falla
+
+Las apps guardan el detalle en `error.txt`, en su carpeta. Adjúntalo al abrir un *issue*.
 
 ## Compilar
 
